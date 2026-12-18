@@ -1,0 +1,106 @@
+name: HiOS iOS Anim
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "analyze = bongkar APK & ekspor smali untuk analisis; build = patch & bangun APK"
+        type: choice
+        options: [analyze, build]
+        default: analyze
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      APKTOOL_VERSION: "2.11.1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Unduh APK dan zip kode (release bertag "inputs")
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p work/in
+          gh release download inputs --repo "$GITHUB_REPOSITORY" --dir work/in \
+            --pattern "*.apk" --pattern "hios-ios-anim*.zip"
+          ls -la work/in
+          # Jika zip kode ada di release, ekstrak dan pakai (menimpa src/ dan scripts/ di repo)
+          if ls work/in/hios-ios-anim*.zip >/dev/null 2>&1; then
+            unzip -qo work/in/hios-ios-anim*.zip -d work/zipsrc
+            cp -r work/zipsrc/hios-ios-anim/src work/zipsrc/hios-ios-anim/scripts .
+            echo "Kode diambil dari zip release"
+          fi
+
+      - name: Unduh apktool
+        run: |
+          curl -fsSL -o apktool.jar \
+            "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
+
+      - name: Bongkar APK HiOS
+        run: |
+          java -Xmx5g -jar apktool.jar d -r -f --no-assets -o work/hios work/in/PeluncurHiOS*.apk
+
+      # ---------- MODE ANALYZE ----------
+      - name: Bongkar APK Oplus (analyze)
+        if: inputs.mode == 'analyze'
+        run: |
+          java -Xmx5g -jar apktool.jar d -r -f --no-assets -o work/oplus work/in/OplusLauncher.apk
+
+      - name: Ekspor smali untuk analisis
+        if: inputs.mode == 'analyze'
+        run: python3 scripts/analyze.py work/hios work/oplus analysis
+
+      - name: Unggah hasil analisis
+        if: inputs.mode == 'analyze'
+        uses: actions/upload-artifact@v4
+        with:
+          name: analysis
+          path: analysis/
+
+      # ---------- MODE BUILD ----------
+      - name: Kompilasi kode menu (Java ke dex)
+        if: inputs.mode == 'build'
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          PLAT=$(ls "$SDK/platforms" | sort -V | tail -1)
+          BT=$(ls "$SDK/build-tools" | sort -V | tail -1)
+          echo "BT_DIR=$SDK/build-tools/$BT" >> "$GITHUB_ENV"
+          mkdir -p work/cls work/dex
+          javac --release 17 -cp "$SDK/platforms/$PLAT/android.jar" -d work/cls $(find src -name '*.java')
+          "$SDK/build-tools/$BT/d8" --min-api 26 --lib "$SDK/platforms/$PLAT/android.jar" \
+            --output work/dex $(find work/cls -name '*.class')
+          ls -la work/dex
+
+      - name: Patch smali HiOS
+        if: inputs.mode == 'build'
+        run: python3 scripts/patch.py work/hios
+
+      - name: Bangun ulang APK
+        if: inputs.mode == 'build'
+        run: |
+          java -Xmx5g -jar apktool.jar b -f -o work/unsigned.apk work/hios
+          N=$(unzip -l work/unsigned.apk | grep -cE ' classes[0-9]*\.dex$')
+          cp work/dex/classes.dex "work/dex/classes$((N+1)).dex"
+          (cd work/dex && zip -q ../unsigned.apk "classes$((N+1)).dex")
+          "$BT_DIR/zipalign" -f -p 4 work/unsigned.apk work/aligned.apk
+          keytool -genkeypair -keystore work/ks.jks -storepass android -keypass android \
+            -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=iosanim"
+          "$BT_DIR/apksigner" sign --ks work/ks.jks --ks-pass pass:android --key-pass pass:android \
+            --out work/PeluncurHiOS-iosanim.apk work/aligned.apk
+
+      - name: Unggah APK hasil build
+        if: inputs.mode == 'build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PeluncurHiOS-iosanim
+          path: work/PeluncurHiOS-iosanim.apk
+          
