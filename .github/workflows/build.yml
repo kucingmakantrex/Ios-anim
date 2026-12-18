@@ -33,17 +33,31 @@ jobs:
           gh release download inputs --repo "$GITHUB_REPOSITORY" --dir work/in \
             --pattern "*.apk" --pattern "hios-ios-anim*.zip"
           ls -la work/in
-          # Jika zip kode ada di release, ekstrak dan pakai (menimpa src/ dan scripts/ di repo)
+          # Jika zip kode ada di release, ekstrak dan pakai (menimpa src/, scripts/, smali/ di repo)
           if ls work/in/hios-ios-anim*.zip >/dev/null 2>&1; then
             unzip -qo work/in/hios-ios-anim*.zip -d work/zipsrc
-            cp -r work/zipsrc/hios-ios-anim/src work/zipsrc/hios-ios-anim/scripts .
+            cp -r work/zipsrc/hios-ios-anim/src work/zipsrc/hios-ios-anim/scripts work/zipsrc/hios-ios-anim/smali .
             echo "Kode diambil dari zip release"
           fi
 
       - name: Unduh apktool
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL -o apktool.jar \
-            "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
+          ok=0
+          for i in 1 2 3; do
+            if curl -fsSL --connect-timeout 20 --max-time 120 -o apktool.jar \
+              "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"; then
+              ok=1; break
+            fi
+            echo "curl gagal (percobaan $i), mengulang..."; sleep 10
+          done
+          if [ "$ok" -eq 0 ]; then
+            echo "Memakai gh sebagai cadangan"
+            gh release download "v${APKTOOL_VERSION}" --repo iBotPeaches/Apktool \
+              --pattern "apktool_${APKTOOL_VERSION}.jar" --output apktool.jar --clobber
+          fi
+          ls -la apktool.jar
 
       - name: Bongkar APK HiOS
         run: |
